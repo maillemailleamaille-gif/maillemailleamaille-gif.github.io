@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Maille à Maille · Modération des photos</title>
+<style>
+:root{--bg:#F4F6F3;--surface:#fff;--fg:#2B2130;--muted:#6B6170;--line:#DCDDD7;--accent:#B3366A;--sage:#5E7F69;--red:#B42318}
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+header{position:sticky;top:0;background:var(--surface);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;z-index:2}
+header h1{font-size:18px;margin:0;margin-right:auto}
+main{max-width:980px;margin:0 auto;padding:16px}
+button{font:inherit;font-weight:600;border-radius:999px;border:1.5px solid var(--line);background:var(--surface);padding:8px 14px;cursor:pointer}
+button.ok{background:var(--sage);border-color:var(--sage);color:#fff}button.no{background:var(--red);border-color:var(--red);color:#fff}
+.tabs{display:flex;gap:8px;margin-bottom:14px}.tabs button[aria-pressed="true"]{background:var(--fg);color:#fff;border-color:var(--fg)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.card{background:var(--surface);border-radius:16px;overflow:hidden;border:1px solid var(--line);display:flex;flex-direction:column}
+.card img{width:100%;aspect-ratio:1;object-fit:cover;display:block;background:#eee}
+.card .meta{padding:10px 12px;font-size:14px;color:var(--muted)}.card .meta b{color:var(--fg)}
+.card .act{display:flex;gap:8px;padding:0 12px 12px}.card .act button{flex:1}
+.empty,.msg{color:var(--muted);padding:24px 0;text-align:center}
+.who{font-size:14px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header><h1>Modération des photos</h1><span class="who" id="who"></span><button id="login">Se connecter avec Google</button><button id="logout" hidden>Se déconnecter</button></header>
+<main>
+  <div class="tabs" role="group" aria-label="Filtrer"><button data-tab="pending" aria-pressed="true">À vérifier <span id="nP"></span></button><button data-tab="reports" aria-pressed="false">Signalées <span id="nR"></span></button><button data-tab="approved" aria-pressed="false">En ligne</button></div>
+  <p class="msg" id="msg">Connecte-toi avec le compte Google du modérateur pour voir les photos.</p>
+  <div class="grid" id="grid"></div>
+</main>
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { getFirestore, collection, query, where, limit, getDocs, getDoc, doc, updateDoc, deleteDoc } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+const app = initializeApp({ apiKey: 'AIzaSyChyIrMYt0MHw7iAJiFjjXUMv5LGMy2itM', authDomain: 'maille-a-maille-photos.firebaseapp.com', projectId: 'maille-a-maille-photos' });
+const auth = getAuth(app), db = getFirestore(app);
+const $ = id => document.getElementById(id), grid = $('grid'), msg = $('msg');
+let tab = 'pending';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const when = t => t && t.toDate ? t.toDate().toLocaleString('fr-FR') : '';
+function card(id, d, extra){
+  return `<div class="card" data-id="${esc(id)}"><img src="data:image/jpeg;base64,${d.img}" alt="Photo envoyée">
+    <div class="meta"><b>${esc(d.title || d.proj)}</b> · étape ${Number(d.step) + 1}<br>${esc((d.lang || '').toUpperCase())} · ${esc(when(d.created))}${extra || ''}</div>
+    <div class="act">${tab === 'approved' ? `<button class="no" data-do="del">Retirer</button>` : tab === 'reports' ? `<button class="no" data-do="del">Retirer la photo</button><button data-do="keep">Garder</button>` : `<button class="ok" data-do="ok">Accepter</button><button class="no" data-do="del">Refuser</button>`}</div></div>`;
+}
+async function load(){
+  grid.innerHTML = ''; msg.textContent = 'Chargement…'; msg.hidden = false;
+  try{
+    if(tab === 'reports'){
+      const rs = await getDocs(query(collection(db, 'reports'), limit(100)));
+      const seen = new Map(); rs.forEach(r => { const p = r.data().photo; seen.set(p, [...(seen.get(p) || []), r.id]); });
+      let h = '';
+      for(const [pid, rids] of seen){ const s = await getDoc(doc(db, 'photos', pid)); if(s.exists()) h += card(pid, s.data(), `<br>⚑ signalée ${rids.length} fois`).replace('class="card"', `class="card" data-reports="${rids.join(',')}"`); else for(const r of rids) await deleteDoc(doc(db, 'reports', r)); }
+      grid.innerHTML = h; $('nR').textContent = seen.size ? `(${seen.size})` : '';
+    } else {
+      const q = query(collection(db, 'photos'), where('status', '==', tab), limit(100));
+      const s = await getDocs(q); const L = []; s.forEach(x => L.push([x.id, x.data()]));
+      L.sort((a, b) => ((a[1].created?.seconds || 0) - (b[1].created?.seconds || 0)) * (tab === 'pending' ? 1 : -1));
+      let h = ''; L.forEach(([id, d]) => h += card(id, d));
+      grid.innerHTML = h; if(tab === 'pending') $('nP').textContent = s.size ? `(${s.size})` : '';
+    }
+    msg.textContent = grid.children.length ? '' : (tab === 'pending' ? 'Aucune photo à vérifier. 🎉' : 'Rien ici.');
+    msg.hidden = !!grid.children.length;
+  }catch(e){ msg.textContent = 'Impossible de charger : ' + (e.code || e.message) + '. Vérifie que tu es connecté avec le bon compte.'; }
+}
+grid.addEventListener('click', async e => {
+  const b = e.target.closest('[data-do]'); if(!b) return;
+  const c = b.closest('.card'), id = c.dataset.id, rep = (c.dataset.reports || '').split(',').filter(Boolean);
+  b.disabled = true;
+  try{
+    if(b.dataset.do === 'ok') await updateDoc(doc(db, 'photos', id), {status: 'approved'});
+    if(b.dataset.do === 'del') await deleteDoc(doc(db, 'photos', id));
+    for(const r of rep) await deleteDoc(doc(db, 'reports', r));
+    c.remove(); if(!grid.children.length){ msg.hidden = false; msg.textContent = 'Tout est fait. 🎉'; }
+  }catch(err){ b.disabled = false; alert('Erreur : ' + (err.code || err.message)); }
+});
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; document.querySelectorAll('[data-tab]').forEach(x => x.setAttribute('aria-pressed', x === b)); load(); });
+$('login').onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(e => msg.textContent = 'Connexion impossible : ' + e.code);
+$('logout').onclick = () => signOut(auth);
+onAuthStateChanged(auth, u => { $('login').hidden = !!u; $('logout').hidden = !u; $('who').textContent = u ? u.email : '';
+  if(u) load(); else { grid.innerHTML = ''; msg.hidden = false; msg.textContent = 'Connecte-toi avec le compte Google du modérateur pour voir les photos.'; } });
+</script>
+</body>
+</html>
